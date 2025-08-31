@@ -21,6 +21,7 @@ from evaluation_utils import (
     model_evaluation
 )
 from sklearn.metrics import roc_auc_score, roc_curve, f1_score
+import gc
 
 
 
@@ -440,6 +441,13 @@ def set_model(model_code):
         dataloader_fun = data_utils.AggressiveBehaviorDataset
         train_fun = train_model_multiclass
         retrain_fun = retrain_model_multiclass
+    elif model_code == 2:
+        print('Autoregressive model')
+        model_fun = models.AR_EEGNet_Model
+        features_fun = data_utils.get_features_from_dict
+        dataloader_fun = data_utils.AggressiveBehaviorDataset
+        train_fun = train_model_multiclass
+        retrain_fun = retrain_model_multiclass
     else:
         print('Not supported yet.')
         model_fun, features_fun, dataloader_fun, train_fun, retrain_fun = None, None, None, None, None
@@ -580,24 +588,37 @@ def start_exps_PM(tp, tf, freq, data_path_resampled, path_results, path_models, 
     print(f'tp: {tp}, tf: {tf}, bin_size: {bin_size}, model_code: {model_code}, split_code: {split_code}, cw_type: {cw_type}.')
     ds_path = data_path_resampled + "dataset_" + str(freq) + "Hz.csv"
     data_dict = data_utils.load_data_to_dict(ds_path, selected_features)
-    _ = data_utils.analyze_extremes_distribution(data_dict, path_results+'all_data_')
+    #_ = data_utils.analyze_extremes_distribution(data_dict, path_results+'all_data_')
+    #acc_counts = data_utils.analyze_likely_acc_sensor_range_full(data_dict)
+    #acc_counts.to_csv(path_results+'acc_counts_full.csv')
+    #data_utils.plot_acc_histograms(data_dict, sensor_range_g=8)
+    print('Check done....')
     if smooth:
+        #for sensor in ['EDA', 'BVP', 'ACC_X', 'ACC_Y', 'ACC_Z']:
+            #data_utils.analyze_fft_signal(data_dict, sensor=sensor, fs=32.0, log_scale=True, save_path=f'{path_results}fft_{sensor}.png')
+            #data_utils.plot_fft_with_multiple_cutoffs(data_dict, sensor=sensor, fs=32.0, extra_cutoffs=[0.2, 0.5, 1, 2, 4, 6, 8, 12, 15],
+                #save_path=f'{path_results}fft_cutoff_{sensor}.png')
         #data_dict = data_utils.deal_with_outliers(data_dict, selected_features, strategy=1)
         data_dict = data_utils.deal_with_outliers(data_dict, selected_features, strategy=smooth_st)
-        _ = data_utils.analyze_extremes_distribution(data_dict, path_results+'all_data_smooth_')
+        #_ = data_utils.analyze_extremes_distribution(data_dict, path_results+'all_data_smooth_')
+        data_utils.plot_signals_before_after_filter(data_dict, subject_id='4356.01', session_id='01', fs=32.0, path_to_save=path_results, t_max=30)
     # data_dict = dict(list(data_dict.items())[:20])
     # generate folds
     num_folds = 5
+    fold_start = 0
     folds = generate_subject_kfolds(data_dict, k=num_folds)
     final_results = []
     for fold_idx, (train_uids, test_uids) in enumerate(folds):
+        if fold_idx < fold_start:
+            print(f"Skipping fold {fold_idx + 1} already trained.")
+            continue
         print(f"Fold {fold_idx + 1}:")
         print(f"  Train UIDs: {train_uids}")
         print(f"  Test UIDs: {test_uids}")
         # Obtener particiones de train, val y test en funcion de los ids del fold
         train_dict, val_dict, test_dict, all_train_dict = get_partitions_from_fold(data_dict, train_uids, test_uids,
                                                                                    split_code, seed)
-        ##check_feature_values = data_utils.analyze_extremes_distribution(all_train_dict, './train_')
+        check_feature_values = data_utils.analyze_extremes_distribution(all_train_dict, path_results +'train_')
         # Dividir las sesiones de cada usuario en bin_size segundos y almacenar raw signals y etiquetas
         # (variable binaria que indica la ocurrencia de un episodio agresivo en el bin)
         mean, std = data_utils.compute_normalization_stats(all_train_dict, bin_size, freq)
@@ -605,8 +626,8 @@ def start_exps_PM(tp, tf, freq, data_path_resampled, path_results, path_models, 
         train_data = features_fun(train_dict, bin_size, freq, mean, std)
         val_data = features_fun(val_dict, bin_size, freq, mean, std)
         test_data = features_fun(test_dict, bin_size, freq, mean, std)
-        if fold_idx == 0:
-            _ = data_utils.analyze_extremes_distribution(all_train_dict, path_results+'train_norm_smooth_', mean, std, selected_features)
+        #if fold_idx == 0:
+        #    _ = data_utils.analyze_extremes_distribution(all_train_dict, path_results+'train_norm_smooth_', mean, std, selected_features)
         batch_size = 128
         dataloader = create_dataloader(dataloader_fun, train_data, tp, tf, bin_size, batch_size, shuffle=True)
         dataloader_val = create_dataloader(dataloader_fun, val_data, tp, tf, bin_size, batch_size, shuffle=False)
@@ -632,14 +653,17 @@ def start_exps_PM(tp, tf, freq, data_path_resampled, path_results, path_models, 
 
         best_num_epochs = train_fun(model, dataloader, dataloader_val, num_epochs, cw_type, device,
                                     test_dataloader=dataloader_test)
-        final_model = model_fun(eegnet_params, lstm_hidden_dim, lstm_num_layers, num_classes).to(device)
         all_train_data = features_fun(all_train_dict, bin_size, freq, mean, std)
         dataloader_final = create_dataloader(dataloader_fun, all_train_data, tp, tf, bin_size, batch_size, shuffle=True)
-
+        final_model = model_fun(eegnet_params, lstm_hidden_dim, lstm_num_layers, num_classes).to(device)
         path_model = f"{path_models}PM_sc{split_code}_mv{model_code}_f{feats_code}_tf{tf}_tp{tp}_bs{bin_size}_cw{cw_type}_fold{fold_idx}_model.pth"
         results = retrain_fun(final_model, dataloader_final, dataloader_test, best_num_epochs, cw_type, device,
                               fold_idx, path_model)
         final_results.append(results)
+        del model, dataloader, dataloader_val, dataloader_test, train_data, val_data, test_data
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     results_df = pd.DataFrame(final_results)
     avg_metrics = results_df[['F1_macro', 'F1_weighted', 'AUC_macro', 'Accuracy', 'Training_time', 'Testing_time',
@@ -896,7 +920,6 @@ def start_exps_PDM(tp, tf, freq, data_path_resampled, path_results, path_models,
             lstm_hidden_dim, lstm_num_layers, num_classes = set_lstm()
             model = model_fun(eegnet_params, lstm_hidden_dim, lstm_num_layers, num_classes).to(device)
             num_epochs = 100
-
             best_num_epochs = train_fun(model, dataloader, dataloader_val, num_epochs, cw_type, device,
                                         test_dataloader=dataloader_test)
             final_model = model_fun(eegnet_params, lstm_hidden_dim, lstm_num_layers, num_classes).to(device)

@@ -13,9 +13,9 @@ if __name__ == '__main__':
                         help="Data directory (default: ./dataset/)")
     parser.add_argument("-rs", type=bool, default=False, help="Resample signals.")
     parser.add_argument("-test", type=bool, default=False, help="Analyse model results.")
-    parser.add_argument("-v", "--model_version", type=int, default=1, help="Model version: 1")
+    parser.add_argument("-v", "--model_version", type=int, default=2, help="Model version: 1 EEGNet+LSTM, 2 autoregressive")
     parser.add_argument("-f", "--feats_code", type=int, default=0, help="Features used: 0 all, 1-3 leave one out, 4-6 only one source.")
-    parser.add_argument("-tp", type=int, default=180, help="Number of seconds in the past (default is 60 = 1 min)")
+    parser.add_argument("-tp", type=int, default=300, help="Number of seconds in the past (default is 60 = 1 min)")
     parser.add_argument("-tf", type=int, default=300, help="Number of seconds in the future (default is 180 = 3 min)")
     parser.add_argument("-m", "--model", type=int, default=0,
                         help="model type (default is 0: PM. Use 1 for intra TL in PM, and 3 for PDM.")
@@ -25,8 +25,8 @@ if __name__ == '__main__':
     parser.add_argument("-sb", "--specific_behavior", type=int, default='0', help="Predict aggresive episode combined (0) or different aggresive episodes (1) (default=0)")
     parser.add_argument("-cw", "--class_weights_type", type=int, default='1',
                         help="0 no class weights, 1 balanced, 2 custom")
-    parser.add_argument("-smooth", type=bool, default=True, help="Preprocess data.")
-    parser.add_argument("-st", type=int, default=4, help="Smooth strategy: default 4, clipping and rolling avg. Only is smooth == True")
+    parser.add_argument("-smooth", type=bool, default=False, help="Preprocess data.")
+    parser.add_argument("-st", type=int, default=5, help="Smooth strategy: default 4, clipping and rolling avg. Only is smooth == True")
     args = parser.parse_args()
     print(args)
 
@@ -37,7 +37,7 @@ if __name__ == '__main__':
     #path_models = args.outputdirmodels
     #path_data = args.datadir
     data_path = './dataset/'
-    root_exps = './normalized_sigs_smooth/clip_rolling_avg/'  # './normalized_sigs/ cambiar también en test...
+    root_exps = './not_normalized/'  # './normalized_sigs/ cambiar también en test...
     data_path_resampled = './dataset_resampled/'
     results_path = root_exps + 'results/'
     results_analysis_path = root_exps + 'results_analysis/'

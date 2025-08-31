@@ -6,6 +6,7 @@ import matplotlib.pyplot as plt
 from collections import Counter
 import seaborn as sns
 from collections import defaultdict
+from scipy.signal import butter, filtfilt
 
 
 CALM, PRE_ATTACK, ATTACK = 0, 1, 2
@@ -152,8 +153,152 @@ def count_out_of_range_values(data_dict, acc_limit_g=8.0, eda_range=(0.01, 100),
     return dict(stats)
 
 
+def analyze_acc_out_of_range_raw(data_dict, acc_columns=['ACC_X', 'ACC_Y', 'ACC_Z']):
+    # Define the thresholds in m/s² for ±2g, ±4g, ±8g
+    g = 9.81
+    thresholds = {
+        '2g': 2 * g,
+        '4g': 4 * g,
+        '8g': 8 * g
+    }
+    total_counts = defaultdict(int)
+    out_of_range_counts = {key: defaultdict(int) for key in thresholds}
+    for subject_sessions in data_dict.values():
+        for df in subject_sessions.values():
+            for axis in acc_columns:
+                values = df[axis].values
+                total_counts[axis] += len(values)
+                for key, threshold in thresholds.items():
+                    outliers = np.logical_or(values > threshold, values < -threshold)
+                    out_of_range_counts[key][axis] += np.sum(outliers)
+
+    results = []
+    for key in thresholds:
+        for axis in acc_columns:
+            total = total_counts[axis]
+            outliers = out_of_range_counts[key][axis]
+            percentage = 100 * outliers / total
+            results.append({
+                'Threshold': key,
+                'Axis': axis,
+                'Outliers': outliers,
+                'Total': total,
+                'Percentage': round(percentage, 4)
+            })
+
+    result_df = pd.DataFrame(results)
+    return result_df
+
+
+def analyze_likely_acc_sensor_range_from_raw(data_dict, acc_columns=['ACC_X', 'ACC_Y', 'ACC_Z']):
+    """
+    Analiza qué configuración de rango del sensor de acelerómetro (±2g, ±4g, ±8g) es más probable
+    suponiendo que los valores del dataset están en formato digital sin transformar [-128, 127].
+    """
+    g = 9.81  # gravedad
+    candidate_ranges_g = [2, 4, 8]
+    results = []
+
+    for sensor_range_g in candidate_ranges_g:
+        full_scale = sensor_range_g * g
+        scale_factor = (2 * full_scale) / 255
+
+        total_counts = defaultdict(int)
+        outlier_counts = defaultdict(int)
+
+        for subject_sessions in data_dict.values():
+            for df in subject_sessions.values():
+                for axis in acc_columns:
+                    raw_values = df[axis].values
+                    physical_values = raw_values * scale_factor
+
+                    total_counts[axis] += len(physical_values)
+                    outliers = np.logical_or(physical_values > full_scale, physical_values < -full_scale)
+                    outlier_counts[axis] += np.sum(outliers)
+
+        for axis in acc_columns:
+            total = total_counts[axis]
+            outliers = outlier_counts[axis]
+            percentage = 100 * outliers / total
+            results.append({
+                'Assumed_Sensor_Range_g': sensor_range_g,
+                'Axis': axis,
+                'Outliers': int(outliers),
+                'Total': int(total),
+                'Percentage': round(percentage, 4)
+            })
+
+    result_df = pd.DataFrame(results)
+    return result_df
+
+
+def analyze_likely_acc_sensor_range_full(data_dict, acc_columns=['ACC_X', 'ACC_Y', 'ACC_Z']):
+    g = 9.81
+    assumed_ranges_g = [2, 4, 8]
+    thresholds_g = [2, 4, 8]
+    results = []
+    for assumed_range in assumed_ranges_g:
+        #scale_factor = (2 * assumed_range * g) / 255
+        total_counts = defaultdict(int)
+        outlier_counts_by_thresh = {thresh: defaultdict(int) for thresh in thresholds_g}
+
+        for subject_sessions in data_dict.values():
+            for df in subject_sessions.values():
+                for axis in acc_columns:
+                    physical_values = df[axis].values #* scale_factor
+                    total_counts[axis] += len(physical_values)
+                    for thresh in thresholds_g:
+                        limit = thresh * g
+                        outliers = np.logical_or(physical_values > limit, physical_values < -limit)
+                        outlier_counts_by_thresh[thresh][axis] += np.sum(outliers)
+        for thresh in thresholds_g:
+            for axis in acc_columns:
+                total = total_counts[axis]
+                outliers = outlier_counts_by_thresh[thresh][axis]
+                percentage = 100 * outliers / total
+                results.append({
+                    'Assumed_Sensor_Range_g': assumed_range,
+                    'Outlier_Threshold_g': thresh,
+                    'Axis': axis,
+                    'Outliers': outliers,
+                    'Total': total,
+                    'Percentage': round(percentage, 4)
+                })
+
+    return pd.DataFrame(results)
+
+
+def plot_acc_histograms(data_dict, acc_columns=['ACC_X', 'ACC_Y', 'ACC_Z'], sensor_range_g=4, bins=100):
+    g = 9.81
+    #scale_factor = (2 * sensor_range_g * g) / 255  # Convert digital to physical
+    acc_data = defaultdict(list)
+    for user_sessions in data_dict.values():
+        for df in user_sessions.values():
+            for axis in acc_columns:
+                if axis in df.columns:
+                    acc_data[axis].extend(df[axis].values)
+    fig, axs = plt.subplots(1, 3, figsize=(18, 5))
+    for i, axis in enumerate(acc_columns):
+        raw_values = np.array(acc_data[axis])
+        physical_values = raw_values #* scale_factor
+        axs[i].hist(physical_values, bins=bins, color='skyblue', edgecolor='black')
+        axs[i].set_title(f'{axis} (converted to m/s²)')
+        axs[i].set_xlabel('Acceleration (m/s²)')
+        axs[i].set_ylabel('Frequency')
+        axs[i].axvline(sensor_range_g * g, color='red', linestyle='--', label=f'+{sensor_range_g}g')
+        axs[i].axvline(-sensor_range_g * g, color='red', linestyle='--', label=f'-{sensor_range_g}g')
+        axs[i].legend()
+
+    plt.suptitle(f'Distribution of Accelerometer Values (Assumed Sensor Range: ±{sensor_range_g}g)', fontsize=14)
+    plt.tight_layout()
+    plt.savefig('./acc_values_g'+ str(sensor_range_g) + '.png')
+    plt.show()
+
+
+
+# win_size = freq default
 def apply_rolling_average(data_dict, selected_columns=None, window_size=5):
-    print('Dealing with outliers... rolling avg. (win_size=', window_size, '5)')
+    print('Dealing with outliers... rolling avg. (win_size=', window_size, ')')
     if selected_columns is None:
         selected_columns = ['EDA', 'ACC_X', 'ACC_Y', 'ACC_Z', 'BVP']
     new_data_dict = {}
@@ -219,34 +364,187 @@ def apply_clipping(data_dict, clip_type='zscore', threshold=3, percs=(1, 99), fi
     return clipped_data_dict
 
 
-def preprocess_out_of_range_with_rolling(data_dict, window_size=5):
-    # Define physical plausible sensor ranges
-    # ALTALEB, A. (2022). Machine Learning and Deep Learning approaches for stress detection using Empatica E4 bracelet.
+def preprocess_out_of_range_with_rolling(data_dict, window_size=64, sensor_range_g_th=4):
+    """
+    Preprocess sensor data with:
+    1. Conversion of raw ACC values to m/s² based on assumed sensor range.
+    2. Clipping out-of-range values using physical limits.
+    3. Rolling average smoothing only applied to outlier positions.
+    """
+    g = 9.81
+    #scale_factor = (2 * sensor_range_g * g) / 255  # Conversion from raw to m/s²
     sensor_ranges = {
-        'EDA': (0.01, 100),            # in microsiemens (μS)
-        'ACC_X': (-78.48, 78.48),      # ±8g in m/s²
-        'ACC_Y': (-78.48, 78.48),
-        'ACC_Z': (-78.48, 78.48),
-        'BVP': (-3000, 3000)           # assuming plausible empirical range
+        'EDA': (0.01, 100),
+        'ACC_X': (-sensor_range_g_th * g, sensor_range_g_th * g),
+        'ACC_Y': (-sensor_range_g_th * g, sensor_range_g_th * g),
+        'ACC_Z': (-sensor_range_g_th * g, sensor_range_g_th * g),
+        'BVP': (0, 1000)
     }
-    print('Dealing with outliers... preprocess_out_of_range_with_rolling(...)')
-    print(f"params: sensor_ranges: EDA (0.01, 100), ACC_: (-78.48, 78.48), BVP: (-3000, 3000), win_size = {window_size}")
+    print(f"Preprocessing with ±{sensor_range_g_th}g ({sensor_range_g_th * g:.2f} m/s²), window={window_size}")
     processed_data_dict = defaultdict(dict)
     for subject_id, sessions in data_dict.items():
         for session_id, df in sessions.items():
             df_copy = df.copy()
             for sensor, (min_val, max_val) in sensor_ranges.items():
                 if sensor in df_copy.columns:
-                    # Identify out-of-range indices
-                    outliers_mask = (df_copy[sensor] < min_val) | (df_copy[sensor] > max_val)
-                    # Replace with boundary values
-                    df_copy.loc[df_copy[sensor] < min_val, sensor] = min_val
-                    df_copy.loc[df_copy[sensor] > max_val, sensor] = max_val
-                    # Apply rolling average only to affected rows
-                    smoothed = df_copy[sensor].rolling(window=window_size, min_periods=1, center=True).mean()
-                    df_copy.loc[outliers_mask, sensor] = smoothed[outliers_mask]
+                    series = df_copy[sensor]
+                    outliers_mask = (series < min_val) | (series > max_val)
+                    clipped = series.clip(min_val, max_val)
+                    smoothed = clipped.rolling(window=window_size, min_periods=1, center=True).mean()
+                    series[outliers_mask] = smoothed[outliers_mask]
+                    df_copy[sensor] = series
             processed_data_dict[subject_id][session_id] = df_copy
     return processed_data_dict
+
+
+
+def analyze_fft_signal(data_dict, sensor='EDA', fs=32.0, log_scale=True, save_path=None):
+    all_signals = []
+    for subj_id, sessions in data_dict.items():
+        for sess_id, df in sessions.items():
+            if sensor in df.columns:
+                sig = df[sensor].values.astype(np.float64)
+                all_signals.append(sig)
+
+    if not all_signals:
+        print(f"No hay datos para el sensor '{sensor}'.")
+        return
+
+    full_signal = np.concatenate(all_signals)
+    full_signal -= np.mean(full_signal)  # eliminar componente DC
+
+    N = len(full_signal)
+    freqs = np.fft.rfftfreq(N, d=1/fs)
+    fft_vals = np.abs(np.fft.rfft(full_signal)) / N
+
+    # Plot
+    plt.figure(figsize=(10, 4))
+    if log_scale:
+        plt.semilogy(freqs, fft_vals)
+    else:
+        plt.plot(freqs, fft_vals)
+    plt.title(f'FFT total - {sensor} (sin ventanas)')
+    plt.xlabel('Frecuencia (Hz)')
+    plt.ylabel('Magnitud (log)' if log_scale else 'Magnitud')
+    plt.grid(True)
+    plt.xlim(0, fs / 2)
+
+    if save_path:
+        plt.savefig(save_path, bbox_inches='tight')
+        print(f"Imagen guardada: {save_path}")
+    else:
+        plt.show()
+
+
+def plot_fft_with_multiple_cutoffs(data_dict, sensor='EDA', fs=32.0, extra_cutoffs=[0.2, 0.5, 1, 2, 4, 6, 8, 12, 15],  # puedes cambiar/añadir las frecuencias que quieras
+    save_path=None):
+    all_signals = []
+    for subj_id, sessions in data_dict.items():
+        for sess_id, df in sessions.items():
+            if sensor in df.columns:
+                all_signals.append(df[sensor].values.astype(np.float64))
+
+    full_signal = np.concatenate(all_signals)
+    full_signal -= np.mean(full_signal)
+    N = len(full_signal)
+    freqs = np.fft.rfftfreq(N, d=1/fs)
+    fft_vals = np.abs(np.fft.rfft(full_signal)) / N
+
+    plt.figure(figsize=(12, 5))
+    plt.semilogy(freqs, fft_vals, label='FFT')
+    for cutoff in extra_cutoffs:
+        if cutoff < fs / 2:
+            plt.axvline(cutoff, color='red', linestyle='--', alpha=0.4, label=f'{cutoff:.1f} Hz')
+    plt.title(f'FFT - {sensor}')
+    plt.xlabel('Frequency (Hz)')
+    plt.ylabel('Magnitude (log)')
+    plt.grid(True)
+    plt.xlim(0, fs / 2)
+    #plt.legend(loc='upper right', fontsize=8, ncol=2)
+    if save_path:
+        plt.savefig(save_path, bbox_inches='tight')
+        print(f"Image saved: {save_path}")
+    else:
+        plt.show()
+
+
+
+def plot_signals_before_after_filter(
+    data_dict, subject_id, session_id, fs=32.0, path_to_save='./', t_max=20
+):
+    sensor_params = {
+        'EDA': {'cutoff': 0.5, 'order': 2},
+        'BVP': {'cutoff': 8.0, 'order': 4},
+        'ACC_X': {'cutoff': 6.0, 'order': 4},
+        'ACC_Y': {'cutoff': 6.0, 'order': 4},
+        'ACC_Z': {'cutoff': 6.0, 'order': 4},
+    }
+    signals_to_plot = ['EDA', 'BVP', 'ACC_X', 'ACC_Y', 'ACC_Z']
+    df = data_dict[subject_id][session_id]
+    N = len(df)
+    time = np.arange(N) / fs
+    idx_max = N if t_max is None else min(N, int(fs * t_max))
+
+    fig, axes = plt.subplots(len(signals_to_plot), 1, figsize=(14, 10), sharex=True)
+
+    for i, sig in enumerate(signals_to_plot):
+        if sig not in df.columns:
+            axes[i].set_visible(False)
+            continue
+        orig = df[sig].values.astype(np.float64)[:idx_max]
+        params = sensor_params[sig]
+        nyquist = 0.5 * fs
+        normal_cutoff = params['cutoff'] / nyquist
+        b, a = butter(params['order'], normal_cutoff, btype='low', analog=False)
+        try:
+            filtered = filtfilt(b, a, df[sig].values.astype(np.float64))[:idx_max]
+        except Exception as e:
+            filtered = orig
+            print(f"Error filtrando {sig}: {e}")
+        residual = orig - filtered
+
+        axes[i].plot(time[:idx_max], orig, 'r-', label='Original', linewidth=1)
+        axes[i].plot(time[:idx_max], filtered, 'b--', label='Filtered', linewidth=2)
+        axes[i].plot(time[:idx_max], residual, 'g:', label='Residual (Original-Filtered)', linewidth=1)
+        axes[i].set_ylabel(sig)
+        axes[i].legend(loc='upper right', fontsize=9)
+        axes[i].grid(True)
+
+    axes[-1].set_xlabel('Time (s)')
+    plt.suptitle(f'Signals Before and After Low-pass Filter (Zoomed, t ≤ {t_max}s)\nSubject: {subject_id} | Session: {session_id}')
+    plt.tight_layout(rect=[0, 0.03, 1, 0.95])
+    plt.savefig(f'{path_to_save}sub{subject_id}_session{session_id}_zoomed.png')
+
+
+
+
+def apply_lowpass_filter(data_dict, selected_columns=None):
+    fs = 32.0
+    sensor_params = {
+        'EDA': {'cutoff': 0.5, 'order': 2},
+        'BVP': {'cutoff': 8.0, 'order': 4},
+        'ACC_X': {'cutoff': 6.0, 'order': 4},
+        'ACC_Y': {'cutoff': 6.0, 'order': 4},
+        'ACC_Z': {'cutoff': 6.0, 'order': 4},
+    }
+    print('low pass filter params: ', sensor_params)
+    filtered_data_dict = defaultdict(dict)
+    for subject_id, sessions in data_dict.items():
+        for session_id, df in sessions.items():
+            df_copy = df.copy()
+            for col in df_copy.columns:
+                if selected_columns is None or col in selected_columns:
+                    if col in sensor_params and np.issubdtype(df_copy[col].dtype, np.number):
+                        params = sensor_params[col]
+                        nyquist = 0.5 * fs
+                        normal_cutoff = params['cutoff'] / nyquist
+                        b, a = butter(params['order'], normal_cutoff, btype='low', analog=False)
+                        try:
+                            df_copy[col] = filtfilt(b, a, df_copy[col].values)
+                        except ValueError as e:
+                            print(f"Error in {col} in session {session_id} from subject {subject_id}: {e}")
+            filtered_data_dict[subject_id][session_id] = df_copy
+    return filtered_data_dict
 
 
 
@@ -260,7 +558,7 @@ def deal_with_outliers(data_dict, selected_columns=None, strategy=0):
     elif strategy == 3:
         fixed_bounds = {
             'EDA': (0.01, 100),
-            'BVP': (-2000, 2000),  # conservador
+            'BVP': (0, 1000),
             'ACC_X': (-78.5, 78.5),
             'ACC_Y': (-78.5, 78.5),
             'ACC_Z': (-78.5, 78.5),
@@ -268,6 +566,8 @@ def deal_with_outliers(data_dict, selected_columns=None, strategy=0):
         return apply_clipping(data_dict, clip_type='fixed', fixed_bounds=fixed_bounds)
     elif strategy == 4:
         return preprocess_out_of_range_with_rolling(data_dict, window_size=32)
+    elif strategy == 5:
+        return apply_lowpass_filter(data_dict, selected_columns)
     else:
         print('Strategy not implemented yet...')
         return data_dict

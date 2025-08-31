@@ -106,3 +106,57 @@ class EEGNetLSTM(nn.Module):
         lstm_output, _ = self.lstm(eegnet_features)
         final_output = lstm_output[:, -1, :]
         return self.fc(final_output)#.view(-1)
+
+
+class AR_EEGNet_Model(nn.Module):
+    def __init__(self, eegnet_params, lstm_hidden_dim, lstm_num_layers, num_classes):
+        super().__init__()
+        self.encoder = EEGNet(**eegnet_params)
+        self.encoder_out_dim = self.encoder.feature_dim()
+        # num_lags se inicializa a None y se define al primer forward
+        self.num_lags = None
+        # Estos parámetros se inicializan cuando conocemos num_lags
+        self.C = None
+        self.H = nn.Linear(self.encoder_out_dim, num_classes, bias=False)
+        self.noise_cholesky = nn.Parameter(torch.eye(self.encoder_out_dim) * 0.1)
+
+    def _init_AR_params(self, num_lags, device):
+        # Inicializa coeficientes C con el número correcto de retardos
+        self.C = nn.Parameter(torch.randn(num_lags, self.encoder_out_dim, self.encoder_out_dim).to(device) * 0.01)
+        self.num_lags = num_lags
+
+    def forward(self, past_inputs):
+        """
+        past_inputs: (batch, seq, channels, time)
+        seq = num_lags + 1
+        """
+        B, S, C, T = past_inputs.shape
+
+        if self.num_lags is None:
+            self._init_AR_params(S - 1, past_inputs.device)
+        else:
+            assert S == self.num_lags + 1, \
+                f"Se esperaba una secuencia con {self.num_lags + 1} pasos, pero tiene {S}"
+
+        # embeddings por ventana
+        Z = []
+        for i in range(S):
+            z_i = self.encoder(past_inputs[:, i, :, :].unsqueeze(1))  # (B, encoder_out_dim)
+            Z.append(z_i)
+        Z = torch.stack(Z, dim=1)  # (B, seq, encoder_out_dim)
+
+        # suma autorregresiva
+        Z_t = torch.zeros(B, Z.size(2), device=past_inputs.device)
+        for i in range(self.num_lags):
+            Z_t += Z[:, i, :] @ self.C[i]
+
+        # ruido gaussiano
+        L = torch.tril(self.noise_cholesky)
+        eps = torch.randn_like(Z_t) @ L.T
+        Z_t_noisy = Z_t + eps
+
+        return self.H(Z_t_noisy)
+
+
+
+
